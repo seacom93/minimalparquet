@@ -7,14 +7,27 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
 </p>
 
-A Parquet writer for Go with no dependencies outside the standard library.
+minimalparquet writes the fastest, most minimal Parquet possible while still
+complying with the Parquet specification and its Modular Encryption extension
+(AES-GCM, encrypted-footer mode), using nothing outside the Go standard
+library.
 
-minimalparquet writes the smallest valid Parquet files it can: PLAIN encoding,
-no compression, no statistics, no bloom filters, no dictionaries, one data
-page per column chunk. Everything the Parquet spec marks optional is left
-out. There are no stats to compute, no dictionaries to build and no codec
-overhead, so writing is a straight encode-and-copy, and the file is your data
-plus a footer of roughly 200 bytes.
+The idea is to run minimal Parquet at your ingestion layer. Services emit
+small event batches as Parquet messages, encrypted at the point of creation
+in plain Go, and your warehouse decrypts, reads and re-encodes them into its
+own optimized Parquet downstream. Getting encrypted Parquet out of a Go
+service normally means pulling in a heavyweight writer, CGo bindings, or
+shelling out to an engine like DuckDB to do the writing for you; this library
+instead implements the file format and the encryption itself, so a single
+pure-Go dependency covers the whole write path.
+
+Speed and size come from leaving out everything the spec marks optional:
+PLAIN encoding, no compression, no statistics, no bloom filters, no
+dictionaries, one data page per column chunk. There are no stats to compute,
+no dictionaries to build and no codec overhead, so writing is a straight
+encode-and-copy, and the file is your data plus a footer of roughly 200
+bytes. Those extras exist to speed up queries over big long-lived files;
+message-sized Parquet that gets read once and re-encoded doesn't need them.
 
 The output is standard Parquet. DuckDB, Arrow, Spark and other conforming
 readers can query it directly. The intended use is small event batches and
