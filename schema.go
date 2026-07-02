@@ -1,7 +1,3 @@
-// Package minparquet writes minimal Parquet files: PLAIN encoding, no
-// compression, no statistics, one data page per column chunk — small files
-// that any conforming reader (DuckDB in particular) can query. Optional
-// AES-GCM modular encryption is supported via WithEncryption.
 package minparquet
 
 import (

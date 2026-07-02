@@ -2,14 +2,25 @@
   <img src="logo.png" alt="Minimal Parquet" width="300">
 </p>
 
-A dependency-free Parquet **writer** for Go that produces the smallest legal
-Parquet files — small event batches and parquet-style messages that DuckDB (or
-any conforming reader) can query directly and ingest into a warehouse's own
-storage format.
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/seacom93/minimalparquet"><img src="https://pkg.go.dev/badge/github.com/seacom93/minimalparquet.svg" alt="Go Reference"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+</p>
 
-The format is implemented from scratch — file layout, Thrift compact-protocol
-metadata, page encodings, modular encryption. No Arrow, no parquet-go, no
-codegen, no CGo. Just the standard library.
+A Parquet writer for Go with no dependencies outside the standard library.
+
+minimalparquet writes the smallest valid Parquet files it can: PLAIN encoding,
+no compression, no statistics, no bloom filters, no dictionaries, one data
+page per column chunk. Everything the Parquet spec marks optional is left
+out. There are no stats to compute, no dictionaries to build and no codec
+overhead, so writing is a straight encode-and-copy, and the file is your data
+plus a footer of roughly 200 bytes.
+
+The output is standard Parquet. DuckDB, Arrow, Spark and other conforming
+readers can query it directly. The intended use is small event batches and
+message-sized payloads that a downstream warehouse reads and re-encodes into
+its own optimized Parquet, not datalake storage. A three-row, five-column
+event batch comes out at 537 bytes:
 
 ```
 ┌──────────┬───────┬────────────────────────┬───────┬──────────────────────────────────────┐
@@ -21,27 +32,13 @@ codegen, no CGo. Just the standard library.
 └──────────┴───────┴────────────────────────┴───────┴──────────────────────────────────────┘
 ```
 
-That's DuckDB reading a **537-byte** file written by this library (931 bytes
-with AES-256 encryption).
-
-## Fast by Exclusion
-
-It works fast by excluding everything the Parquet spec marks optional:
-statistics (min/max/null counts), compression, bloom filters, column/offset
-page indexes, dictionary encoding, page CRCs, column orders, key-value
-metadata, and data page v2 — leaving PLAIN encoding and one uncompressed data
-page per column chunk. No stats to compute, no dictionaries to build, no codec
-CPU: writing is a straight encode-and-copy, and the file is your data plus a
-~200-byte footer.
-
-This is deliberately **not** a datalake writer. Write small messages with it,
-let your warehouse read them and re-encode into its own optimized Parquet.
-
-## Install
+## Installation
 
 ```
 go get github.com/seacom93/minimalparquet
 ```
+
+Requires Go 1.23 or later.
 
 ## Usage
 
@@ -54,38 +51,53 @@ schema, err := minparquet.NewSchema(
     minparquet.TimestampMicros("at", true),
     minparquet.Float64("value"),
 )
-if err != nil { ... }
+if err != nil {
+    return err
+}
 
-f, _ := os.Create("events.parquet")
+f, err := os.Create("events.parquet")
+if err != nil {
+    return err
+}
+defer f.Close()
+
 w, err := minparquet.NewWriter(f, schema)
-if err != nil { ... }
-
-w.WriteRow(int64(1), "click", time.Now(), 0.42)
-w.WriteRow(int64(2), nil, time.Now(), nil) // nil => null
-if err := w.Close(); err != nil { ... }
-f.Close()
+if err != nil {
+    return err
+}
+if err := w.WriteRow(int64(1), "click", time.Now(), 0.42); err != nil {
+    return err
+}
+if err := w.WriteRow(int64(2), nil, time.Now(), nil); err != nil { // nil writes null
+    return err
+}
+if err := w.Close(); err != nil {
+    return err
+}
 ```
 
-Query it:
+Then in DuckDB:
 
 ```sql
 SELECT * FROM read_parquet('events.parquet');
 ```
 
-A runnable version lives in [`examples/events`](examples/events/main.go).
-Rows can also be written from maps with `WriteRowMap`; call `Flush` between
-batches to bound memory with multiple row groups. Any `io.Writer` works — no
-seeking required.
+Rows can also be written from maps with `WriteRowMap`. Call `Flush` between
+batches to start a new row group and bound memory. Any `io.Writer` works; no
+seeking is required. A runnable example is in
+[`examples/events`](examples/events/main.go), and the full API is documented
+at [pkg.go.dev](https://pkg.go.dev/github.com/seacom93/minimalparquet).
 
 ## Encryption
 
-Parquet Modular Encryption (AES-GCM, encrypted-footer mode): pages **and**
-footer metadata are encrypted and authenticated — column names included.
-Reading without the key, or with the wrong key, fails authentication.
+The writer supports Parquet Modular Encryption (AES-GCM, encrypted-footer
+mode). Data pages and footer metadata, including column names, are encrypted
+and authenticated with a single footer key. Reading without the key, or with
+the wrong key, fails.
 
 ```go
 w, err := minparquet.NewWriter(f, schema,
-    minparquet.WithEncryption(key)) // 16/24/32-byte AES key
+    minparquet.WithEncryption(key)) // 16, 24 or 32-byte AES key
 ```
 
 ```sql
@@ -93,10 +105,10 @@ PRAGMA add_parquet_key('k1', '0123456789abcdef0123456789abcdef');
 SELECT * FROM read_parquet('events.parquet', encryption_config={footer_key: 'k1'});
 ```
 
-## Column Types
+## Supported types
 
-Every Parquet physical type is supported, with the logical annotations DuckDB
-needs to surface real SQL types:
+All Parquet physical types are supported, with the logical type annotations
+readers need to map them to SQL types:
 
 | Constructor | Parquet | DuckDB |
 |---|---|---|
@@ -115,16 +127,27 @@ needs to surface real SQL types:
 | `Int96` | INT96 (legacy) | TIMESTAMP |
 | `Float16` | FLBA(2) (FLOAT16) | FLOAT |
 
-Columns are nullable by default; chain `.Required()` to forbid nulls. Schemas
-are flat — no LIST/MAP nesting (by design: these are messages, not lakes).
+Columns are nullable by default; chain `.Required()` to forbid nulls.
+
+## Limitations
+
+- Write only. There is no reader.
+- Flat schemas only; LIST, MAP and nested groups are not supported.
+- No compression or statistics, by design. If you need them, write with this
+  library and re-encode in your warehouse, or use a full writer such as
+  parquet-go or Arrow.
 
 ## Testing
 
-`go test ./...` runs the unit suite: Thrift golden bytes, encoding round
-trips, and full-file round trips through an internal test-only reader.
+`go test ./...` runs the unit tests: Thrift golden bytes, encoding round
+trips, and full-file round trips through an internal test reader.
 
-The acceptance suite is DuckDB itself. With the `duckdb` CLI on PATH (or
-`MINPARQUET_DUCKDB` pointing at it), the integration tests verify that DuckDB
-reads every supported type, empty files, multi-row-group files, and encrypted
-files — and can `CREATE TABLE ... AS` from our output and re-emit it with its
-own Parquet writer. Verified against DuckDB v1.5.4.
+The integration tests use DuckDB as the reference reader. With the `duckdb`
+CLI on PATH (or `MINPARQUET_DUCKDB` pointing at the binary), they verify that
+DuckDB reads every supported type, empty files, multi-row-group files and
+encrypted files, and can ingest our output and re-emit it with its own
+Parquet writer. Last verified against DuckDB v1.5.4.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
