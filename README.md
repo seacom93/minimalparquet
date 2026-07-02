@@ -1,4 +1,6 @@
-# Minimal Parquet
+<p align="center">
+  <img src="logo.png" alt="Minimal Parquet" width="300">
+</p>
 
 A dependency-free Parquet **writer** for Go that produces the smallest legal
 Parquet files — small event batches and parquet-style messages that DuckDB (or
